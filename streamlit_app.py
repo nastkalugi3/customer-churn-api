@@ -40,4 +40,8 @@ if st.button("Predict", type="primary"):
     st.metric("Churn probability", f"{p:.1%}")
     color = {"low": "green", "medium": "orange", "high": "red"}[out["risk_level"]]
     st.markdown(f"Risk level: **:{color}[{out['risk_level'].upper()}]**")
+    st.write(
+        ("Worth contacting" if out["contact"] else "Not worth contacting")
+        + f": the offer pays off from {churn_model.contact_threshold:.0%}, under the costs set in training."
+    )
     st.progress(min(p, 1.0))

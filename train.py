@@ -8,6 +8,9 @@ so the API does not duplicate any data preparation logic.
 Usage:
     python train.py
     python train.py --data data/churn.csv --out models/churn_model.joblib
+    python train.py --churner-gain 10 --needless-offer 1   # your own costs
+
+The model family and the rule for the threshold were chosen in evaluation/ (see evaluation/README.md).
 """
 from __future__ import annotations
 
@@ -18,12 +21,14 @@ from pathlib import Path
 
 import joblib
 import pandas as pd
+from catboost import CatBoostClassifier
 from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_score, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
+
+from economics import Costs
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 logger = logging.getLogger("train")
@@ -59,6 +64,13 @@ def load_data(path: Path) -> pd.DataFrame:
     return df
 
 
+def split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    """Stratified 80/20 split into features and target; the same one in training and evaluation."""
+    X = df[NUMERIC_FEATURES + CATEGORICAL_FEATURES]
+    y = df[TARGET].astype(int)
+    return train_test_split(X, y, test_size=0.2, stratify=y, random_state=RANDOM_STATE)
+
+
 def build_pipeline() -> Pipeline:
     """Return an unfitted Pipeline: passthrough numeric + one-hot categorical -> gradient boosting."""
     pre = ColumnTransformer(
@@ -67,26 +79,26 @@ def build_pipeline() -> Pipeline:
             ("cat", OneHotEncoder(handle_unknown="ignore"), CATEGORICAL_FEATURES),
         ]
     )
-    model = HistGradientBoostingClassifier(
-        max_iter=400, learning_rate=0.05, max_depth=4,
-        l2_regularization=1.0, random_state=RANDOM_STATE,
+    model = CatBoostClassifier(
+        iterations=400, learning_rate=0.05, depth=4, random_state=RANDOM_STATE,
+        verbose=False, allow_writing_files=False,
     )
     return Pipeline([("preprocess", pre), ("model", model)])
 
 
-def main(data_path: str, out_path: str, run_cv: bool = True) -> None:
+def main(data_path: str, out_path: str, run_cv: bool = True, costs: Costs | None = None) -> None:
     """Train on a stratified 80/20 split, report holdout ROC-AUC (and 5-fold CV if run_cv).
 
+    The costs set the probability from which the API advises to contact a customer.
     Saves the pipeline with its metadata to out_path and the metrics to metrics.json
     next to it. The model is fitted on the training part of the split only.
     """
+    costs = costs or Costs()
     df = load_data(Path(data_path))
     X = df[NUMERIC_FEATURES + CATEGORICAL_FEATURES]
     y = df[TARGET].astype(int)
 
-    X_tr, X_val, y_tr, y_val = train_test_split(
-        X, y, test_size=0.2, stratify=y, random_state=RANDOM_STATE
-    )
+    X_tr, X_val, y_tr, y_val = split(df)
     pipe = build_pipeline()
     logger.info("Training on %d rows...", len(X_tr))
     pipe.fit(X_tr, y_tr)
@@ -109,6 +121,7 @@ def main(data_path: str, out_path: str, run_cv: bool = True) -> None:
         "numeric_features": NUMERIC_FEATURES,
         "categorical_features": CATEGORICAL_FEATURES,
         "metrics": metrics,
+        "contact_threshold": costs.threshold,
     }
     joblib.dump(artifact, out)
     logger.info("Model saved to %s", out)
@@ -119,5 +132,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Train the customer churn model")
     p.add_argument("--data", default="data/churn.csv")
     p.add_argument("--out", default="models/churn_model.joblib")
+    p.add_argument("--churner-gain", type=float, default=Costs.churner_gain,
+                   help="expected gain from contacting a customer who was going to leave")
+    p.add_argument("--needless-offer", type=float, default=Costs.needless_offer,
+                   help="cost of an offer to a customer who would have stayed")
     args = p.parse_args()
-    main(args.data, args.out)
+    main(args.data, args.out, costs=Costs(args.churner_gain, args.needless_offer))

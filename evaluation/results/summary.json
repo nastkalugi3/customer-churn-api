@@ -1,0 +1,15 @@
+{
+  "chosen_model": "CatBoost",
+  "oof_calibration_slope": 1.0133,
+  "threshold": 0.1667,
+  "threshold_rule": "formula",
+  "holdout_roc_auc": 0.8729,
+  "holdout_roc_auc_before": 0.8674,
+  "holdout_roc_auc_gain_ci95": [
+    0.0005,
+    0.0104
+  ],
+  "holdout_calibration_slope": 1.0857,
+  "holdout_mean_probability": 0.2042,
+  "holdout_churn_rate": 0.2035
+}

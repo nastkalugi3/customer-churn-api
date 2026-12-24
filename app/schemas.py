@@ -51,7 +51,8 @@ class BatchRequest(BaseModel):
 
 class PredictionResponse(BaseModel):
     churn_probability: float = Field(..., description="Churn probability in [0, 1]")
-    churn: bool = Field(..., description="Predicted class at threshold 0.5")
+    churn: bool = Field(..., description="More likely to leave than to stay (probability >= 0.5)")
+    contact: bool = Field(..., description="Worth contacting: probability above the break-even threshold")
     risk_level: str = Field(..., description="low / medium / high")
 
 
@@ -63,3 +64,4 @@ class HealthResponse(BaseModel):
     status: str
     model_loaded: bool
     model_roc_auc: float | None = None
+    contact_threshold: float | None = None

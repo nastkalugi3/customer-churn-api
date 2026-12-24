@@ -14,7 +14,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # The full dataset is not in the repository (see data/README.md): if data/churn.csv is absent,
 # the model is trained on the small synthetic fixture and is only good for a smoke test.
 COPY app/ ./app/
-COPY train.py ./
+COPY train.py economics.py ./
 COPY data/ ./data/
 COPY tests/fixtures/ ./tests/fixtures/
 RUN if [ -f data/churn.csv ]; then python train.py; \

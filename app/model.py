@@ -9,6 +9,8 @@ from typing import Dict, List
 import joblib
 import pandas as pd
 
+from economics import Costs
+
 logger = logging.getLogger("app.model")
 
 MODEL_PATH = Path(os.getenv("MODEL_PATH", "models/churn_model.joblib"))
@@ -25,6 +27,7 @@ class ChurnModel:
         self._pipeline = None
         self._metrics: Dict[str, float] = {}
         self.features: List[str] = []
+        self.contact_threshold: float = Costs().threshold
 
     def load(self, path: Path = MODEL_PATH) -> None:
         if not path.exists():
@@ -35,6 +38,8 @@ class ChurnModel:
         self._pipeline = artifact["pipeline"]
         self._metrics = artifact.get("metrics", {})
         self.features = artifact["numeric_features"] + artifact["categorical_features"]
+        # artifacts saved before the threshold was introduced do not have this key
+        self.contact_threshold = artifact.get("contact_threshold", Costs().threshold)
         logger.info("Model loaded from %s (metrics: %s)", path, self._metrics)
 
     @property
@@ -62,6 +67,7 @@ class ChurnModel:
             {
                 "churn_probability": round(float(p), 4),
                 "churn": bool(p >= 0.5),
+                "contact": bool(p >= self.contact_threshold),
                 "risk_level": self._risk_level(float(p)),
             }
             for p in probs
