@@ -59,6 +59,13 @@ def load_data(path: Path) -> pd.DataFrame:
     return df
 
 
+def split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    """Stratified 80/20 split into features and target; the same one in training and evaluation."""
+    X = df[NUMERIC_FEATURES + CATEGORICAL_FEATURES]
+    y = df[TARGET].astype(int)
+    return train_test_split(X, y, test_size=0.2, stratify=y, random_state=RANDOM_STATE)
+
+
 def build_pipeline() -> Pipeline:
     """Return an unfitted Pipeline: passthrough numeric + one-hot categorical -> gradient boosting."""
     pre = ColumnTransformer(
@@ -84,9 +91,7 @@ def main(data_path: str, out_path: str, run_cv: bool = True) -> None:
     X = df[NUMERIC_FEATURES + CATEGORICAL_FEATURES]
     y = df[TARGET].astype(int)
 
-    X_tr, X_val, y_tr, y_val = train_test_split(
-        X, y, test_size=0.2, stratify=y, random_state=RANDOM_STATE
-    )
+    X_tr, X_val, y_tr, y_val = split(df)
     pipe = build_pipeline()
     logger.info("Training on %d rows...", len(X_tr))
     pipe.fit(X_tr, y_tr)
