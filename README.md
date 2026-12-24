@@ -23,17 +23,25 @@ CI and the tests use a small synthetic fixture instead, so CI metrics are not co
 
 | Metric | Value |
 |---|---|
-| ROC-AUC, holdout (2,000 rows) | **0.8674** |
-| ROC-AUC, 5-fold CV | **0.8669** +/- 0.0063 |
+| ROC-AUC, holdout (2,000 rows) | **0.8729** |
+| ROC-AUC, 5-fold CV | **0.8718** +/- 0.0072 |
+| Profit per 1,000 customers at the chosen threshold, against the threshold 0.5 | **625 against 485** (+140, 95% CI 85 to 201) |
 
-Model: `HistGradientBoostingClassifier` behind a one-hot encoding step, saved as a single sklearn `Pipeline`.
-I did not tune the decision threshold (0.5) or compare against other model families, so treat this as a solid baseline.
+- **Model:** CatBoost, chosen from six by a rule written down in advance. The gain over the previous HistGradientBoosting is
+  small but proven: +0.005 ROC-AUC in repeated CV.
+- **Threshold:** the API advises to contact a customer from a churn probability of 0.167, not 0.5. It finds 81% of leaving
+  customers instead of 50%, at the price of contacting 37% of the base instead of 12%.
+- **The costs are an assumption**, there is no money in the data: catching a leaving customer is worth 5 needless offers, and
+  profit is counted in such offers. Set your own: `python train.py --churner-gain 10 --needless-offer 1`.
+- **Weak spot:** 56% of leaving customers with two products are missed.
 
-Python 3.12+. Last run locally on Python 3.14 with scikit-learn 1.9.1, pandas 3.0.6, FastAPI 0.143.1, pydantic 2.14.1.
+Full comparison, other cost ratios and errors by segment: [evaluation/README.md](evaluation/README.md).
+
+Python 3.12+. Last full run: Python 3.12, scikit-learn 1.10.0, CatBoost 1.2.10, pandas 3.1.2.
 
 ## Stack
 
-Python, scikit-learn, pandas, FastAPI, Pydantic, Uvicorn, pytest, Docker, GitHub Actions, Streamlit.
+Python, scikit-learn, CatBoost, pandas, FastAPI, Pydantic, Uvicorn, pytest, Docker, GitHub Actions, Streamlit.
 
 ## Architecture
 
@@ -108,14 +116,15 @@ curl -X POST http://localhost:8000/predict \
 Response:
 
 ```json
-{"churn_probability": 0.9706, "churn": true, "risk_level": "high"}
+{"churn_probability": 0.9559, "churn": true, "contact": true, "risk_level": "high"}
 ```
 
 A different customer (`CreditScore` 650, France, age 42, two products, active) gets
-`{"churn_probability": 0.0857, "churn": false, "risk_level": "low"}`.
+`{"churn_probability": 0.0853, "churn": false, "contact": false, "risk_level": "low"}`.
 
 Invalid input is rejected with HTTP 422, for example `Age: 5` (allowed range is 18 to 100), `Geography: "Mars"`, a missing field or an unknown extra field.
-Risk levels: below 0.30 is `low`, 0.30 to 0.60 is `medium`, 0.60 and above is `high`.
+`contact` tells whether contacting the customer pays off; `churn` is unchanged (probability of at least 0.5).
+Risk levels do not depend on that threshold: below 0.30 is `low`, 0.30 to 0.60 is `medium`, 0.60 and above is `high`.
 
 ## Repository structure
 
@@ -135,7 +144,9 @@ customer-churn-api/
 │   ├── conftest.py        # trains a model if none exists
 │   ├── fixtures/          # synthetic 200-row CSV for tests and CI
 │   └── test_api.py
-├── train.py               # training and evaluation
+├── train.py               # training and holdout metrics
+├── economics.py           # costs of errors and the contact threshold
+├── evaluation/            # protocol, comparison of models and thresholds, results
 ├── predict.py             # offline CLI predictions
 ├── streamlit_app.py       # demo UI
 ├── Dockerfile
@@ -151,9 +162,10 @@ choose Docker. No extra settings are needed because the image reads `$PORT`.
 
 ## Limitations and next steps
 
-- Only one model family and a fixed 0.5 threshold. Choosing the threshold from the cost of a missed churner versus a wasted offer would be more useful.
-- No hyperparameter search and no feature engineering. Interaction features (for example age times number of products) and LightGBM or CatBoost are the obvious things to try.
-- No probability calibration and no explanations (SHAP) for individual predictions.
+- The costs behind the threshold are assumed and the same for every customer.
+- The model predicts who will leave, not who will stay because of an offer. That needs an experiment and an uplift model.
+- No hyperparameter search and no feature engineering.
+- No explanations (SHAP) for individual predictions.
 - No authentication, rate limiting or request metrics on the API.
 - The dataset is public and synthetic-looking; results on real bank data will differ. Its licence is unknown, see `data/README.md`.
 - CI trains on a 200-row synthetic fixture, so it checks that the code works, not model quality.

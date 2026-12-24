@@ -17,7 +17,7 @@ from scipy import optimize, stats
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyClassifier
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, roc_auc_score
 from sklearn.model_selection import RepeatedStratifiedKFold, StratifiedKFold, cross_val_predict
@@ -29,14 +29,13 @@ from train import (
     CATEGORICAL_FEATURES,
     NUMERIC_FEATURES,
     RANDOM_STATE,
-    build_pipeline,
     load_data,
     split,
 )
 
 log = logging.getLogger("compare")
 RESULTS = Path(__file__).resolve().parent / "results"
-CURRENT = "HistGradientBoosting (current)"
+CURRENT = "HistGradientBoosting (before)"  # the "current model" of the protocol
 FOLDS, REPEATS, BOOTSTRAPS = 5, 3, 2000
 SCENARIOS = [Costs(2, 1), Costs(5, 1), Costs(10, 1)]
 
@@ -48,6 +47,8 @@ def candidates() -> dict[str, Pipeline]:
     scaled = ColumnTransformer([("num", StandardScaler(), NUMERIC_FEATURES), encode])
     seed = {"random_state": RANDOM_STATE}
     models = {
+        CURRENT: (plain, HistGradientBoostingClassifier(max_iter=400, learning_rate=0.05, max_depth=4,
+                                                        l2_regularization=1.0, **seed)),
         "Constant": (plain, DummyClassifier(strategy="prior")),
         "Logistic regression": (scaled, LogisticRegression(max_iter=1000)),
         "Random forest": (plain, RandomForestClassifier(400, min_samples_leaf=5, n_jobs=-1, **seed)),
@@ -57,9 +58,8 @@ def candidates() -> dict[str, Pipeline]:
                                                verbose=False, allow_writing_files=False,
                                                thread_count=4, **seed)),
     }
-    pipelines = {name: Pipeline([("preprocess", clone(pre)), ("model", model)])
-                 for name, (pre, model) in models.items()}
-    return {CURRENT: build_pipeline(), **pipelines}
+    return {name: Pipeline([("preprocess", clone(pre)), ("model", model)])
+            for name, (pre, model) in models.items()}
 
 
 def corrected_interval(differences: np.ndarray, test_share: float) -> tuple[float, float, float]:
@@ -81,7 +81,8 @@ def compare_models(X: pd.DataFrame, y: pd.Series) -> pd.DataFrame:
         for train_rows, valid_rows in folds:
             fitted = clone(model).fit(X.iloc[train_rows], y.iloc[train_rows])
             p = fitted.predict_proba(X.iloc[valid_rows])[:, 1]
-            scores.append((roc_auc_score(y.iloc[valid_rows], p), brier_score_loss(y.iloc[valid_rows], p)))
+            y_valid = y.iloc[valid_rows]
+            scores.append((roc_auc_score(y_valid, p), brier_score_loss(y_valid, p)))
         auc[name], brier[name] = np.array(scores).T
         log.info("%s: ROC-AUC %.4f", name, auc[name].mean())
     rows = []
@@ -98,6 +99,16 @@ def choose_model(table: pd.DataFrame) -> str:
     return CURRENT if better.empty else str(better.loc[better["roc_auc"].idxmax(), "model"])
 
 
+def auc_gain(y: np.ndarray, p_new: np.ndarray, p_old: np.ndarray) -> list[float]:
+    """Paired bootstrap 95% interval of the ROC-AUC difference on the holdout."""
+    rng = np.random.default_rng(RANDOM_STATE)
+    gains = []
+    for _ in range(BOOTSTRAPS):
+        rows = rng.integers(0, len(y), len(y))
+        gains.append(roc_auc_score(y[rows], p_new[rows]) - roc_auc_score(y[rows], p_old[rows]))
+    return np.percentile(gains, [2.5, 97.5]).round(4).tolist()
+
+
 def calibration_slope(y: np.ndarray, p: np.ndarray) -> float:
     """Slope of a logistic regression of the outcome on the log-odds; 1 means honest probabilities."""
     p = np.clip(p, 1e-6, 1 - 1e-6)
@@ -110,7 +121,8 @@ def calibration_slope(y: np.ndarray, p: np.ndarray) -> float:
     return float(optimize.minimize(log_loss, [0.0, 1.0]).x[1])
 
 
-def check_policies(y: np.ndarray, p: np.ndarray, thresholds: dict[str, float], costs: Costs) -> pd.DataFrame:
+def check_policies(y: np.ndarray, p: np.ndarray, thresholds: dict[str, float],
+                   costs: Costs) -> pd.DataFrame:
     """Profit per 1,000 customers of each threshold and its gain over the threshold 0.5."""
     profit = {name: customer_profit(y, p >= t, costs) for name, t in thresholds.items()}
     rng = np.random.default_rng(RANDOM_STATE)
@@ -170,12 +182,14 @@ def main() -> None:
     log.info("Chosen: %s, calibration slope %.3f, formula: %s", chosen, slope, use_formula)
 
     p_test = model.fit(X_train, y_train).predict_proba(X_test)[:, 1]
+    p_before = candidates()[CURRENT].fit(X_train, y_train).predict_proba(X_test)[:, 1]
     y = y_test.to_numpy()
     tables = []
     for costs in SCENARIOS:
         tuned = best_threshold(y_train, oof, costs)
         tables.append(check_policies(y, p_test, {
-            "nobody": np.inf, "everyone": 0.0, "0.5": 0.5, "formula": costs.threshold, "tuned": tuned}, costs))
+            "nobody": np.inf, "everyone": 0.0, "0.5": 0.5,
+            "formula": costs.threshold, "tuned": tuned}, costs))
     default = Costs()
     threshold = default.threshold if use_formula else best_threshold(y_train, oof, default)
 
@@ -188,8 +202,11 @@ def main() -> None:
         "chosen_model": chosen, "oof_calibration_slope": round(slope, 4), "threshold": round(threshold, 4),
         "threshold_rule": "formula" if use_formula else "tuned",
         "holdout_roc_auc": round(roc_auc_score(y, p_test), 4),
+        "holdout_roc_auc_before": round(roc_auc_score(y, p_before), 4),
+        "holdout_roc_auc_gain_ci95": auc_gain(y, p_test, p_before),
         "holdout_calibration_slope": round(calibration_slope(y, p_test), 4),
-        "holdout_mean_probability": round(float(p_test.mean()), 4), "holdout_churn_rate": round(float(y.mean()), 4),
+        "holdout_mean_probability": round(float(p_test.mean()), 4),
+        "holdout_churn_rate": round(float(y.mean()), 4),
     }
     (RESULTS / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     log.info("%s", json.dumps(summary, indent=2))

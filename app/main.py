@@ -84,12 +84,13 @@ def health() -> HealthResponse:
         status="ok" if churn_model.is_loaded else "degraded",
         model_loaded=churn_model.is_loaded,
         model_roc_auc=churn_model.roc_auc,
+        contact_threshold=round(churn_model.contact_threshold, 4) if churn_model.is_loaded else None,
     )
 
 
 @app.post("/predict", response_model=PredictionResponse, tags=["prediction"])
 def predict(customer: Customer) -> PredictionResponse:
-    """Return churn probability, predicted class and risk level for one customer.
+    """Return churn probability, predicted class, contact advice and risk level for one customer.
 
     422 on invalid input, 503 if the model is not loaded.
     """
