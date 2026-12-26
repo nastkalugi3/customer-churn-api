@@ -1,5 +1,7 @@
 # Customer Churn API
 
+![Who is about to leave?](docs/cover.png)
+
 A model that predicts whether a bank customer is about to leave, served through a FastAPI REST API.
 It covers the full path from a trained model to a running service: training script, input validation,
 tests, Docker image, CI and a small Streamlit demo.
